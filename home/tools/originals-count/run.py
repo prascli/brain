@@ -543,14 +543,15 @@ def run_silence(now: dt.datetime, read, threshold_hours: float) -> tuple[dict, i
     since = now
     if state is not None:
         stored_last = state["last_original_at"]
-        if silent:
+        advanced = (last_original_at is not None
+                    and (stored_last is None or last_original_at > stored_last))
+        if advanced:
+            since = now if silent else None
+            stored_last = last_original_at
+        elif silent:
             since = state["since"] or now
         else:
-            if stored_last is None or (last_original_at is not None and last_original_at > stored_last):
-                since = None
-            else:
-                since = state["since"]
-            stored_last = max((x for x in (stored_last, last_original_at) if x is not None), default=None)
+            since = state["since"]
         new_state = {"since": iso_utc(since), "last_original_at": iso_utc(stored_last)}
     else:
         new_state = {"since": iso_utc(now) if silent else None,
@@ -559,8 +560,8 @@ def run_silence(now: dt.datetime, read, threshold_hours: float) -> tuple[dict, i
            "hours_since": hours_since, "silent": silent, "since": iso_utc(since) if silent else None,
            "threshold_hours": threshold_hours, "quiet_now": is_quiet}
     try:
-        atomic_write_json(silence_output_path(), out)
         atomic_write_json(silence_state_path(), new_state)
+        atomic_write_json(silence_output_path(), out)
     except (OSError, ValueError):
         return None, 3, ['{"error": "write"}']
     return out, SILENCE_EXIT if silent else 0, warnings

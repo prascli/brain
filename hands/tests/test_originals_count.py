@@ -577,7 +577,8 @@ class SilenceTest(Base):
         self.assertEqual(code, 3)
         self.assertIsNone(out)
         self.assertEqual(err.strip(), '{"error": "write"}')
-        self.assertFalse(self.state.exists())
+        self.assertEqual(json.loads(self.state.read_text())["since"],
+                         NOW.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     def test_overlapping_runs_leave_no_partial_files(self):
         self.original(30)
@@ -596,10 +597,47 @@ class SilenceTest(Base):
         self.assertEqual(self.run_silence("--silence-hours", "26", now=first)[0], 10)
         self.assertEqual(self.run_silence("--silence-hours", "26", now=second)[0], 10)
         self.assertEqual([Path(p).name for p in writes],
-                         ["x-silence.json", "silence.json", "x-silence.json", "silence.json"])
+                         ["silence.json", "x-silence.json", "silence.json", "x-silence.json"])
         self.assertEqual(sorted(p.name for p in self.work.iterdir()), ["x-silence.json"])
         self.assertEqual(json.loads((self.work / "x-silence.json").read_text())["checked_at"],
                          second.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_since_restarts_when_newer_original_arrives_during_silence(self):
+        self.original(30)
+        os.environ["TEENY_QUIET_HOURS"] = "off"
+        code, first, err = self.run_silence("--silence-hours", "26")
+        self.assertEqual(code, 10, err)
+        later = NOW + dt.timedelta(hours=3)
+        at = self.original(30, now=later, post_id="9002")
+        code, second, err = self.run_silence("--silence-hours", "26", now=later)
+        self.assertEqual(code, 10, err)
+        self.assertTrue(second["silent"])
+        self.assertEqual(second["last_original_at"], at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(second["since"], later.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertNotEqual(second["since"], first["since"])
+        stored = json.loads(self.state.read_text())
+        self.assertEqual(stored["since"], second["since"])
+        self.assertEqual(stored["last_original_at"], second["last_original_at"])
+
+    def test_state_is_written_before_flag(self):
+        self.original(30)
+        os.environ["TEENY_QUIET_HOURS"] = "off"
+        original_write = oc.atomic_write_json
+
+        def failing_flag(path, obj):
+            if Path(path).name == "x-silence.json":
+                raise OSError("flag write denied")
+            original_write(path, obj)
+
+        oc.atomic_write_json = failing_flag
+        self.addCleanup(setattr, oc, "atomic_write_json", original_write)
+        code, out, err = self.run_silence("--silence-hours", "26")
+        self.assertEqual(code, 3)
+        self.assertIsNone(out)
+        self.assertEqual(err.strip(), '{"error": "write"}')
+        self.assertEqual(json.loads(self.state.read_text())["since"],
+                         NOW.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertFalse((self.work / "x-silence.json").exists())
 
     def test_bad_silence_hours_arguments(self):
         for argv in (("--silence-hours",), ("--silence-hours", "0"), ("silence-hours=-1"),
